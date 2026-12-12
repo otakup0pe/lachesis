@@ -1,0 +1,190 @@
+---
+name: CI
+
+'on':
+  push:
+    branches: [mainline]
+  pull_request:
+    branches: [mainline]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  REBAR3_VERSION: 3.28.0
+
+jobs:
+  rebar3:
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    outputs:
+      sha256: ${{ steps.verify.outputs.sha256 }}
+    steps:
+      - name: Verify the pinned rebar3 release
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          base_url=https://github.com/erlang/rebar3/releases/download
+          curl -fsSL "$base_url/$REBAR3_VERSION/rebar3" -o rebar3
+          gh attestation verify rebar3 \
+            --repo erlang/rebar3 \
+            --signer-workflow \
+            erlang/rebar3/.github/workflows/publish.yml \
+            --deny-self-hosted-runners
+          echo "sha256=$(sha256sum rebar3 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: rebar3
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # 4.4.0
+        with:
+          persist-credentials: false
+      - name: Check the Dockerfile rebar3 pin against the attested release
+        env:
+          ATTESTED_REBAR3_SHA256: ${{ needs.rebar3.outputs.sha256 }}
+        run: make lint-rebar3-pin
+      - name: Run tests
+        run: make test-locked
+
+  secrets:
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # 4.4.0
+        with:
+          fetch-depth: 0
+      - name: Scan history and working tree with Gitleaks
+        run: make lint-secrets
+
+  maybe_bump:
+    needs: [rebar3, test, secrets]
+    if: >-
+      ${{
+        github.event_name == 'push' &&
+        github.ref == 'refs/heads/mainline' &&
+        ! startsWith(github.event.head_commit.message, 'Version bumped to')
+      }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      release_tag: ${{ steps.release.outputs.tag }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # 4.4.0
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Configure git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+      - name: Bump, tag and release
+        id: release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          python -m pip install avakas==3.2.0
+          before=$(avakas show . --flavor erlang)
+          avakas bump . auto --branch=mainline --flavor erlang
+          version=$(avakas show . --flavor erlang)
+          if [ "$version" = "$before" ]; then
+            echo "No release marker since $before, nothing to publish"
+            exit 0
+          fi
+          if gh release view "$version" > /dev/null 2>&1; then
+            echo "Release $version already exists, nothing to publish"
+            exit 0
+          fi
+          gh release create "$version" \
+            --title "$version" \
+            --notes "" \
+            --verify-tag
+          printf 'tag=%s\n' "$version" >> "$GITHUB_OUTPUT"
+
+  build_docs:
+    needs: maybe_bump
+    if: >-
+      ${{
+        !cancelled() &&
+        github.ref == 'refs/heads/mainline' &&
+        (github.event_name == 'workflow_dispatch' ||
+         (needs.maybe_bump.result == 'success' &&
+          needs.maybe_bump.outputs.release_tag != ''))
+      }}
+    runs-on: ubuntu-latest
+    outputs:
+      release_tag: ${{ steps.release.outputs.tag }}
+    steps:
+      - name: Select the release tag
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.maybe_bump.outputs.release_tag }}
+        run: |
+          tag="$RELEASE_TAG"
+          if [ -z "$tag" ]; then
+            tag=$(gh release view --json tagName --jq .tagName)
+          fi
+          if [ -z "$tag" ]; then
+            echo "No published release tag found." >&2
+            exit 1
+          fi
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # 4.4.0
+        with:
+          ref: refs/tags/${{ steps.release.outputs.tag }}
+          persist-credentials: false
+      - name: Verify the release tag's rebar3 pin
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: env -u REBAR3_VERSION make lint-rebar3-attestation
+      - name: Build the API reference
+        run: |
+          make docs
+          test -s doc/index.html
+          test -s doc/api-reference.html
+      # upload-pages-artifact v4
+      - uses: >-
+          actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b
+        with:
+          path: doc
+
+  publish_docs:
+    needs: build_docs
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    concurrency:
+      group: github-pages
+      queue: max
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Confirm the artifact is still for the latest release
+        id: latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.build_docs.outputs.release_tag }}
+        run: |
+          latest_tag=$(gh release view --json tagName --jq .tagName)
+          if [ "$latest_tag" = "$RELEASE_TAG" ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            printf 'Release %s was superseded by %s.\n' \
+              "$RELEASE_TAG" "$latest_tag"
+          fi
+      - name: Publish the API reference
+        id: deployment
+        if: steps.latest.outputs.publish == 'true'
+        # deploy-pages v4
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e

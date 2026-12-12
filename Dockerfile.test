@@ -1,0 +1,41 @@
+FROM erlang:27.3.4.9-slim@sha256:a8403c4e5ec42d6b48fe023ae1afd4e0fcfcb7272a559a6c5aa69d2f9d05ff12
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates make git curl \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+ARG REBAR3_VERSION=3.28.0
+# Recorded from an attestation-verified download: make lint-rebar3-attestation
+ARG REBAR3_SHA256=5a28b1cca082d3b023ec0f5df9d9f9d52557036c6f2a21c1ffa11b93a984dd42
+RUN curl -fsSL https://github.com/erlang/rebar3/releases/download/${REBAR3_VERSION}/rebar3 \
+    -o /usr/local/bin/rebar3 \
+    && echo "${REBAR3_SHA256}  /usr/local/bin/rebar3" | sha256sum -c - \
+    && chmod +x /usr/local/bin/rebar3 \
+    && rebar3 version
+
+ARG HOST_UID=1000
+ARG HOST_GID=1000
+RUN if [ "${HOST_UID}" -eq 0 ]; then \
+        echo "ERROR: the test image requires a non-root HOST_UID." >&2; \
+        exit 1; \
+    fi \
+    && if ! getent group "${HOST_GID}" >/dev/null; then \
+        groupadd -g ${HOST_GID} build; \
+    fi \
+    && if ! getent passwd ${HOST_UID} >/dev/null; then \
+        useradd -u ${HOST_UID} -g ${HOST_GID} -m -s /bin/sh build; \
+    fi \
+    && install -d -o ${HOST_UID} -g ${HOST_GID} /app /app/_build /cache
+
+ENV LANG=C.UTF-8 \
+    REBAR_CACHE_DIR=/cache \
+    BUILD_OWNER=${HOST_UID}:${HOST_GID}
+
+COPY test-entrypoint.sh /usr/local/bin/test-entrypoint.sh
+
+USER ${HOST_UID}:${HOST_GID}
+
+ENTRYPOINT ["/bin/sh", "/usr/local/bin/test-entrypoint.sh"]
+CMD ["make", "local-test"]

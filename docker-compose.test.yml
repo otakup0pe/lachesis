@@ -1,0 +1,19 @@
+---
+services:
+  test:
+    build:
+      context: .
+      dockerfile: Dockerfile.test
+      args:
+        HOST_UID: ${HOST_UID:-1000}
+        HOST_GID: ${HOST_GID:-1000}
+    working_dir: /app
+    volumes:
+      - .:/app
+      - build_cache:/app/_build
+      - rebar3_cache:/cache
+    command: ["make", "local-test"]
+
+volumes:
+  build_cache:
+  rebar3_cache:

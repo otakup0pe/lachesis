@@ -1,0 +1,18 @@
+{application, lachesis, [
+    {description, "Provider-neutral Erlang runtime for LLM APIs"},
+    {vsn, "0.0.0"},
+    {registered, [
+        lachesis_sup,
+        lachesis_backend_registry,
+        lachesis_rate_limiter_sup,
+        lachesis_in_flight_sup,
+        lachesis_circuit_breaker_sup
+    ]},
+    {mod, {lachesis_app, []}},
+    {applications, [kernel, stdlib, crypto, erl_llm]},
+    {optional_applications, [telemetry]},
+    {env, [{default_provider, openrouter}]},
+    {modules, []},
+    {licenses, ["Apache-2.0"]},
+    {links, [{"GitHub", "https://github.com/otakup0pe/lachesis"}]}
+]}.

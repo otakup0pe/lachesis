@@ -1,0 +1,9 @@
+---
+services:
+  test:
+    volumes:
+      - locked_checkouts:/app/_checkouts:ro
+      - ./rebar.lock:/app/rebar.lock:${LACHESIS_LOCK_ACCESS:-ro}
+
+volumes:
+  locked_checkouts:
