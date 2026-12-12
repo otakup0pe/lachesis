@@ -157,6 +157,7 @@ jobs:
 
   publish_docs:
     needs: build_docs
+    if: ${{ !cancelled() && needs.build_docs.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
